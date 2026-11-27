@@ -39,7 +39,7 @@ export interface Page<T = Json> {
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
-/** Seconds from a Retry-After header (delta-seconds or HTTP date), capped at 60; undefined if absent or invalid. */
+/** Seconds from a Retry-After header (delta-seconds or HTTP date), as the server sent it (not capped); undefined if absent or invalid. */
 export function parseRetryAfter(value: string | null | undefined, now: number = Date.now()): number | undefined {
   if (value == null || value.trim() === "") return undefined;
   const v = value.trim();
@@ -50,20 +50,32 @@ export function parseRetryAfter(value: string | null | undefined, now: number = 
     if (Number.isNaN(d)) return undefined;
     secs = Math.max(0, (d - now) / 1000);
   }
-  return Math.min(secs, 60);
+  return secs;
 }
 
-const enc = encodeURIComponent;
+/** The wait before a retry never exceeds this many seconds. */
+const MAX_WAIT_SECONDS = 60;
+
+/** Percent-encode an id as one path segment; empty, `.` and `..` are rejected before any request. */
+function enc(id: string): string {
+  if (typeof id !== "string" || id === "" || id === "." || id === "..") {
+    throw new TypeError(`invalid id: ${JSON.stringify(id)}`);
+  }
+  return encodeURIComponent(id);
+}
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class Verifactu {
-  /** Metadata of the most recent response (status, request id, replayed flag). */
+  /**
+   * Metadata of the most recent response (status, request id, replayed flag). Reset to undefined when a
+   * request starts, so it is only reliable when calls run one after another, not under Promise.all.
+   */
   lastResponse?: ResponseInfo;
 
   /** Verify a webhook signature and return the event. See `verifyWebhook`. */
   static verify = verifyWebhook;
 
-  private readonly apiKey: string;
+  readonly #apiKey: string;
   private readonly baseUrl: string;
   private readonly timeout: number;
   private readonly maxRetries: number;
@@ -72,27 +84,36 @@ export class Verifactu {
   constructor(options: VerifactuOptions = {}) {
     const key = options.apiKey ?? process.env.VERIFACTU_API_KEY;
     if (!key) throw new VerifactuError("no API key: pass apiKey or set VERIFACTU_API_KEY");
-    this.apiKey = key;
+    this.#apiKey = key;
     this.baseUrl = (options.baseUrl ?? "https://api.verifactu.com").replace(/\/+$/, "");
     this.timeout = options.timeout ?? 30000;
     this.maxRetries = options.maxRetries ?? 2;
     this.fetchFn = options.fetch ?? ((...a) => fetch(...a));
   }
 
+  /** Never shows the API key. */
+  toJSON(): object {
+    return { baseUrl: this.baseUrl };
+  }
+
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `Verifactu { baseUrl: '${this.baseUrl}' }`;
+  }
+
   readonly issuers = {
     create: (body: Json, opts?: RequestOptions): Promise<Json> => this.request("POST", "/v1/issuers", { body, opts }),
     list: (params?: Query): Promise<Page> => this.request("GET", "/v1/issuers", { query: params }),
-    get: (id: string): Promise<Json> => this.request("GET", `/v1/issuers/${enc(id)}`),
-    update: (id: string, body: Json): Promise<Json> => this.request("PATCH", `/v1/issuers/${enc(id)}`, { body }),
+    get: (id: string): Promise<Json> => this.request("GET", () => `/v1/issuers/${enc(id)}`),
+    update: (id: string, body: Json): Promise<Json> => this.request("PATCH", () => `/v1/issuers/${enc(id)}`, { body }),
     listAll: (params?: Query): AsyncGenerator<Json> => this.iterate((q) => this.issuers.list(q), params),
   };
 
   readonly records = {
     create: (issuerId: string, body: Json, opts?: RequestOptions): Promise<Json> =>
-      this.request("POST", `/v1/issuers/${enc(issuerId)}/records`, { body, opts }),
+      this.request("POST", () => `/v1/issuers/${enc(issuerId)}/records`, { body, opts }),
     list: (issuerId: string, params?: Query): Promise<Page> =>
-      this.request("GET", `/v1/issuers/${enc(issuerId)}/records`, { query: params }),
-    get: (id: string): Promise<Json> => this.request("GET", `/v1/records/${enc(id)}`),
+      this.request("GET", () => `/v1/issuers/${enc(issuerId)}/records`, { query: params }),
+    get: (id: string): Promise<Json> => this.request("GET", () => `/v1/records/${enc(id)}`),
     listAll: (issuerId: string, params?: Query): AsyncGenerator<Json> =>
       this.iterate((q) => this.records.list(issuerId, q), params),
   };
@@ -100,11 +121,11 @@ export class Verifactu {
   readonly webhooks = {
     create: (body: Json, opts?: RequestOptions): Promise<Json> => this.request("POST", "/v1/webhooks", { body, opts }),
     list: (params?: Query): Promise<Page> => this.request("GET", "/v1/webhooks", { query: params }),
-    delete: (id: string): Promise<void> => this.request("DELETE", `/v1/webhooks/${enc(id)}`),
+    delete: (id: string): Promise<void> => this.request("DELETE", () => `/v1/webhooks/${enc(id)}`),
     listDeliveries: (id: string, params?: Query): Promise<Page> =>
-      this.request("GET", `/v1/webhooks/${enc(id)}/deliveries`, { query: params }),
+      this.request("GET", () => `/v1/webhooks/${enc(id)}/deliveries`, { query: params }),
     redeliver: (deliveryId: string, opts?: RequestOptions): Promise<Json> =>
-      this.request("POST", `/v1/webhooks/deliveries/${enc(deliveryId)}/redeliver`, { opts }),
+      this.request("POST", () => `/v1/webhooks/deliveries/${enc(deliveryId)}/redeliver`, { opts }),
     listAll: (params?: Query): AsyncGenerator<Json> => this.iterate((q) => this.webhooks.list(q), params),
   };
 
@@ -125,10 +146,12 @@ export class Verifactu {
 
   private async request(
     method: string,
-    path: string,
+    path: string | (() => string),
     o: { query?: Query; body?: Json; opts?: RequestOptions } = {},
   ): Promise<any> {
-    let url = this.baseUrl + path;
+    this.lastResponse = undefined;
+    // path builders run here so an invalid id rejects the promise instead of throwing synchronously
+    let url = this.baseUrl + (typeof path === "function" ? path() : path);
     if (o.query) {
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(o.query)) if (v != null) qs.set(k, String(v));
@@ -136,7 +159,7 @@ export class Verifactu {
       if (q) url += `?${q}`;
     }
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${this.#apiKey}`,
       Accept: "application/json",
       "User-Agent": `verifactu-node/${VERSION}`,
     };
@@ -153,6 +176,7 @@ export class Verifactu {
         res = await this.fetchFn(url, {
           method,
           headers,
+          redirect: "manual", // never follow redirects: the key must not go to another host
           body: payload,
           signal: AbortSignal.timeout(this.timeout),
         });
@@ -164,9 +188,10 @@ export class Verifactu {
         throw new ConnectionError(`request failed: ${(e as Error)?.message ?? e}`, { cause: e });
       }
       const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
+      const wait = () => (retryAfter !== undefined ? Math.min(retryAfter, MAX_WAIT_SECONDS) * 1000 : backoff(attempt));
       if ((res.status === 429 || res.status === 503) && attempt < this.maxRetries) {
         await res.arrayBuffer().catch(() => undefined);
-        await sleep(retryAfter !== undefined ? retryAfter * 1000 : backoff(attempt));
+        await sleep(wait());
         continue;
       }
       let text: string;
@@ -189,6 +214,10 @@ export class Verifactu {
       } else parsed = undefined;
       const instance = typeof parsed?.instance === "string" ? parsed.instance.replace(/^\/requests\//, "") : "";
       const requestId = res.headers.get("x-request-id") ?? instance;
+      if (res.status === 409 && attempt < this.maxRetries && parsed?.code === "vf.idempotency.in_progress") {
+        await sleep(wait());
+        continue;
+      }
       this.lastResponse = {
         status: res.status,
         requestId,

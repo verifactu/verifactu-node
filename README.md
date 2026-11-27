@@ -66,6 +66,8 @@ const event = Verifactu.verify(rawBody, req.headers["verifactu-signature"], proc
 Non-2xx responses throw `ApiError` with `status`, `code` (`vf.…`), `title`, `detail`, `errors` (`{field, code, message}[]`), `requestId`, `retryAfter` and the raw `body`. Subclasses: `AuthenticationError` (401), `PermissionError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400, 422), `RateLimitError` (429), `ServerError` (5xx). `ConnectionError` is thrown when the network fails after the last retry.
 
 ```js
+import { NotFoundError } from "verifactu";
+
 try {
   await vf.records.get("rec_doesnotexist");
 } catch (e) {
@@ -75,9 +77,11 @@ try {
 
 ## Retries and idempotency
 
-429, 503 and network errors are retried up to `maxRetries` times, waiting `Retry-After` (at most 60 s) or 0.5 s, 1 s, 2 s with jitter. Other 4xx and 500 are never retried.
+429, 503, 409 `vf.idempotency.in_progress` (the first attempt with that key is still running) and network errors are retried up to `maxRetries` times, waiting `Retry-After` (at most 60 s) or 0.5 s, 1 s, 2 s with jitter. Other 4xx and 500 are never retried.
 
-Every POST sends an `Idempotency-Key`: yours (`vf.issuers.create(body, { idempotencyKey: "order-5531" })`) or a UUID generated once per call and reused on its retries. After each call, `vf.lastResponse` holds `{ status, requestId, replayed, headers }`; `replayed` is true when the server answered from a stored response.
+Every POST sends an `Idempotency-Key`: yours (`vf.issuers.create(body, { idempotencyKey: "order-5531" })`) or a UUID generated once per call and reused on its retries. After each call, `vf.lastResponse` holds `{ status, requestId, replayed, headers }`; `replayed` is true when the server answered from a stored response. It is reset when each request starts, so read it right after an awaited call; it is not reliable when calls run concurrently (`Promise.all`).
+
+Ids passed into a path are percent-encoded as one segment; an empty id, `.` or `..` throws `TypeError` before any request.
 
 ## Pagination
 
