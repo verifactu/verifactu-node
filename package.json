@@ -1,0 +1,30 @@
+{
+  "name": "verifactu",
+  "version": "0.1.0",
+  "description": "Node.js and TypeScript client for the verifactu.com API",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/types/index.d.ts", "default": "./dist/esm/index.js" },
+      "require": { "types": "./dist/types/index.d.ts", "default": "./dist/cjs/index.js" }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+  "engines": { "node": ">=18" },
+  "repository": { "type": "git", "url": "git+https://github.com/verifactu/verifactu-node.git" },
+  "homepage": "https://www.verifactu.com/api/",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test test/unit.test.mjs test/integration.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "typescript": "^5.6.0"
+  }
+}
