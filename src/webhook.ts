@@ -18,6 +18,9 @@ export function verifyWebhook(
   secret: string,
   options: VerifyOptions = {},
 ): any {
+  if (typeof secret !== "string" || secret === "") {
+    throw new SignatureError("missing webhook secret");
+  }
   const tolerance = options.tolerance ?? 300;
   const now = options.now ?? Math.floor(Date.now() / 1000);
   let t = "";

@@ -184,3 +184,13 @@ test("pagination follows next and 204 returns undefined", async () => {
   assert.equal(await c.webhooks.delete("whk_1"), undefined);
   s.close();
 });
+
+test("signature: missing, null or empty secret fails, never an empty-key HMAC", async () => {
+  const { createHmac } = await import("node:crypto");
+  const body = '{"a":1}';
+  const sig = createHmac("sha256", "").update(`${vec.t}.${body}`).digest("hex");
+  const header = `t=${vec.t},v1=${sig}`;
+  for (const secret of ["", null, undefined]) {
+    assert.throws(() => verifyWebhook(body, header, secret, { now: vec.t }), SignatureError);
+  }
+});
