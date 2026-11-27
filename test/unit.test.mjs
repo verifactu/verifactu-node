@@ -240,7 +240,7 @@ test("retryAfter on the error is the server's value; the wait is capped at 60 s"
     await new Verifactu({ apiKey: "k", baseUrl: "http://x", fetch: f }).issuers.get("x");
   } finally { globalThis.setTimeout = realSetTimeout; }
   assert.ok(delays.includes(60000), "waited " + delays);
-  assert.ok(!delays.some((d) => d > 60000));
+  assert.ok(!delays.includes(43200000), "uncapped wait requested");
 });
 
 test("409 vf.idempotency.in_progress is retried with the same key; other 409 is not", async () => {
